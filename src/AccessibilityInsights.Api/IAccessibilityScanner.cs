@@ -89,7 +89,7 @@ public interface IAccessibilityScanner : IDisposable
     /// <summary>
     /// Fired when an error occurs during scanning or monitoring
     /// </summary>
-    event EventHandler<ErrorEventArgs>? ErrorOccurred;
+    event EventHandler<Events.ErrorEventArgs>? ErrorOccurred;
 
     #endregion
 

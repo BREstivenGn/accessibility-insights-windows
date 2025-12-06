@@ -22,7 +22,6 @@
     <!-- JSON Serialization for DTOs -->
     <PackageReference Include="System.Text.Json" Version="8.0.5" />
     
-    <!-- Keep Win32 project for native interop -->
-    <ProjectReference Include="..\AccessibilityInsights.Win32\Win32.csproj" />
+    <!-- Win32 interop is included in Axe.Windows package, no need for separate project -->
   </ItemGroup>
 </Project>

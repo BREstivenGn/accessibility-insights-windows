@@ -342,7 +342,7 @@ public static class NativeExports
                     var json = JsonSerializer.Serialize(new { element = e.Element, changeType = e.ChangeType.ToString() });
                     var ptr = StringToUtf8(json);
                     callbackDelegate(0, ptr);
-                    FreeString(ptr);
+                    // Note: Caller must free the string
                 };
 
                 instance.FocusChanged += (s, e) => 
@@ -350,7 +350,7 @@ public static class NativeExports
                     var json = JsonSerializer.Serialize(new { element = e.Element, timestamp = e.Timestamp });
                     var ptr = StringToUtf8(json);
                     callbackDelegate(1, ptr);
-                    FreeString(ptr);
+                    // Note: Caller must free the string
                 };
 
                 instance.ScanCompleted += (s, e) => 
@@ -358,15 +358,15 @@ public static class NativeExports
                     var json = JsonSerializer.Serialize(new { result = e.Result, success = e.Success, errorMessage = e.ErrorMessage });
                     var ptr = StringToUtf8(json);
                     callbackDelegate(2, ptr);
-                    FreeString(ptr);
+                    // Note: Caller must free the string
                 };
 
-                instance.ErrorOccurred += (s, e) => 
+                ((IAccessibilityScanner)instance).ErrorOccurred += (s, e) => 
                 {
                     var json = JsonSerializer.Serialize(new { message = e.Message, timestamp = e.Timestamp });
                     var ptr = StringToUtf8(json);
                     callbackDelegate(3, ptr);
-                    FreeString(ptr);
+                    // Note: Caller must free the string
                 };
             }
         }

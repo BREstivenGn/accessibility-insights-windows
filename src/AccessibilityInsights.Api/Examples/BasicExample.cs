@@ -109,14 +109,21 @@ public static class BasicExample
 
         using var scanner = new AccessibilityScanner();
 
-        Console.WriteLine("Move your mouse to a UI element and press Enter...");
-        Console.ReadLine();
+        Console.WriteLine("Enter screen coordinates (x y):");
+        var input = Console.ReadLine()?.Split(' ');
+        
+        if (input == null || input.Length != 2 || 
+            !int.TryParse(input[0], out int x) || 
+            !int.TryParse(input[1], out int y))
+        {
+            Console.WriteLine("Invalid input. Using default coordinates (100, 100)");
+            x = 100;
+            y = 100;
+        }
+        
+        Console.WriteLine($"Getting element at ({x}, {y})...");
 
-        // Get current cursor position
-        var cursorPos = System.Windows.Forms.Cursor.Position;
-        Console.WriteLine($"Getting element at ({cursorPos.X}, {cursorPos.Y})...");
-
-        var element = await scanner.GetElementAtPointAsync(cursorPos.X, cursorPos.Y);
+        var element = await scanner.GetElementAtPointAsync(x, y);
 
         if (element != null)
         {
@@ -219,7 +226,8 @@ public static class BasicExample
             }
         };
 
-        scanner.ErrorOccurred += (s, e) =>
+        // Note: ErrorOccurred is explicitly implemented, so cast to interface
+        ((IAccessibilityScanner)scanner).ErrorOccurred += (s, e) =>
         {
             Console.WriteLine($"\n⚠ Error occurred: {e.Message}");
         };
