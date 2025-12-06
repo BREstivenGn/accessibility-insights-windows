@@ -9,6 +9,9 @@ using Axe.Windows.Actions.Enums;
 using Axe.Windows.Core.Bases;
 using Axe.Windows.Core.Enums;
 using Axe.Windows.Desktop.Settings;
+using Axe.Windows.Desktop.Types;
+using Axe.Windows.Desktop.UIAutomation;
+using Axe.Windows.Desktop.UIAutomation.EventHandlers;
 using System.Diagnostics;
 
 namespace AccessibilityInsights.Api;
@@ -23,6 +26,8 @@ public sealed class AccessibilityScanner : IAccessibilityScanner
     private int _monitoredProcessId;
     private readonly object _lockObject = new();
     private bool _disposed;
+    private EventListenerFactory? _eventHandler;
+    private A11yElement? _monitoredElement;
 
     // Private backing field to avoid ambiguity with System.IO.ErrorEventArgs
     private event EventHandler<Events.ErrorEventArgs>? _errorOccurred;
@@ -123,20 +128,9 @@ public sealed class AccessibilityScanner : IAccessibilityScanner
 
         return await Task.Run(() =>
         {
-            try
-            {
-                // This is a placeholder - actual implementation would need to:
-                // 1. Use UI Automation to hit test at coordinates
-                // 2. Convert the found element to ElementInfo
-                
-                // For now, return null as this requires more complex implementation
-                return null as ElementInfo;
-            }
-            catch (Exception ex)
-            {
-                OnErrorOccurred(new Events.ErrorEventArgs(ex, $"Error getting element at ({x}, {y})"));
-                return null;
-            }
+            // Not implemented yet - use SelectAction with Start() for mouse hover detection
+            // See TestAccessibilityApi project for working example
+            return null as ElementInfo;
         }, cancellationToken);
     }
 
@@ -217,11 +211,53 @@ public sealed class AccessibilityScanner : IAccessibilityScanner
                 StopLiveMonitoring();
             }
 
-            _monitoredProcessId = processId;
-            _isMonitoring = true;
+            try
+            {
+                // Get the SelectAction instance
+                var selectAction = SelectAction.GetDefaultInstance();
+                var ecId = selectAction.SelectedElementContextId;
 
-            // TODO: Implement actual event monitoring
-            // This would require setting up UI Automation event listeners
+                if (ecId == null)
+                {
+                    OnErrorOccurred(new Events.ErrorEventArgs(
+                        new InvalidOperationException("No element context available"),
+                        "Cannot start live monitoring without a selected element"));
+                    return;
+                }
+
+                // Get element context
+                var elementContext = GetDataAction.GetElementContext(ecId.Value);
+
+                if (elementContext?.Element == null)
+                {
+                    OnErrorOccurred(new Events.ErrorEventArgs(
+                        new InvalidOperationException("Element context is null"),
+                        "Cannot start live monitoring without a valid element"));
+                    return;
+                }
+
+                _monitoredElement = elementContext.Element;
+                _monitoredProcessId = processId;
+
+                // Create event handler
+                _eventHandler = new EventListenerFactory(_monitoredElement);
+
+                // Register for focus changed events
+                _eventHandler.RegisterAutomationEventListener(
+                    EventType.UIA_AutomationFocusChangedEventId,
+                    HandleFocusChangedEvent);
+
+                // Register for structure changed events (element changes)
+                _eventHandler.RegisterAutomationEventListener(
+                    EventType.UIA_StructureChangedEventId,
+                    HandleStructureChangedEvent);
+
+                _isMonitoring = true;
+            }
+            catch (Exception ex)
+            {
+                OnErrorOccurred(new Events.ErrorEventArgs(ex, $"Error starting live monitoring for process {processId}"));
+            }
         }
     }
 
@@ -231,8 +267,27 @@ public sealed class AccessibilityScanner : IAccessibilityScanner
         {
             if (!_isMonitoring) return;
 
-            _isMonitoring = false;
-            _monitoredProcessId = 0;
+            try
+            {
+                if (_eventHandler != null)
+                {
+                    // Unregister events
+                    _eventHandler.UnregisterAutomationEventListener(EventType.UIA_AutomationFocusChangedEventId);
+                    _eventHandler.UnregisterAutomationEventListener(EventType.UIA_StructureChangedEventId);
+
+                    // Dispose event handler
+                    _eventHandler.Dispose();
+                    _eventHandler = null;
+                }
+
+                _monitoredElement = null;
+                _isMonitoring = false;
+                _monitoredProcessId = 0;
+            }
+            catch (Exception ex)
+            {
+                OnErrorOccurred(new Events.ErrorEventArgs(ex, "Error stopping live monitoring"));
+            }
         }
     }
 
@@ -255,6 +310,42 @@ public sealed class AccessibilityScanner : IAccessibilityScanner
     private void OnFocusChanged(FocusChangedEventArgs e) => FocusChanged?.Invoke(this, e);
     private void OnScanCompleted(ScanCompletedEventArgs e) => ScanCompleted?.Invoke(this, e);
     private void OnErrorOccurred(Events.ErrorEventArgs e) => _errorOccurred?.Invoke(this, e);
+
+    #endregion
+
+    #region Event Handlers
+
+    private void HandleFocusChangedEvent(EventMessage eventMessage)
+    {
+        try
+        {
+            if (eventMessage?.Element != null)
+            {
+                var elementInfo = ConvertToElementInfo(eventMessage.Element);
+                OnFocusChanged(new FocusChangedEventArgs(elementInfo));
+            }
+        }
+        catch (Exception ex)
+        {
+            OnErrorOccurred(new Events.ErrorEventArgs(ex, "Error handling focus changed event"));
+        }
+    }
+
+    private void HandleStructureChangedEvent(EventMessage eventMessage)
+    {
+        try
+        {
+            if (eventMessage?.Element != null)
+            {
+                var elementInfo = ConvertToElementInfo(eventMessage.Element);
+                OnElementChanged(new ElementChangedEventArgs(elementInfo, ElementChangeType.Modified));
+            }
+        }
+        catch (Exception ex)
+        {
+            OnErrorOccurred(new Events.ErrorEventArgs(ex, "Error handling structure changed event"));
+        }
+    }
 
     #endregion
 
