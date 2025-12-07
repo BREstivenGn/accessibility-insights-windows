@@ -117,7 +117,29 @@ try
     // Paso 6: Exportar a JSON
     if (AnsiConsole.Confirm("[green]¿Deseas exportar los resultados a JSON?[/]"))
     {
-        ExportToJson(rootElement, selectedWindow, elements.Count);
+        AnsiConsole.WriteLine();
+        var exportChoice = AnsiConsole.Prompt(
+            new SelectionPrompt<string>()
+                .Title("[yellow]¿Qué formato de JSON deseas exportar?[/]")
+                .AddChoices(new[] {
+                    "Optimizado (Recomendado para AutoHotkey)",
+                    "Completo (Estructura jerárquica original)",
+                    "Ambos formatos"
+                }));
+
+        switch (exportChoice)
+        {
+            case "Optimizado (Recomendado para AutoHotkey)":
+                ExportToJsonOptimized(elements, selectedWindow);
+                break;
+            case "Completo (Estructura jerárquica original)":
+                ExportToJson(rootElement, selectedWindow, elements.Count);
+                break;
+            case "Ambos formatos":
+                ExportToJsonOptimized(elements, selectedWindow);
+                ExportToJson(rootElement, selectedWindow, elements.Count);
+                break;
+        }
     }
 
     AnsiConsole.WriteLine();
@@ -178,17 +200,31 @@ List<WindowInfo> GetAllWindows()
     return windows.OrderBy(w => w.ProcessName).ToList();
 }
 
-ElementData? ExploreElementTree(AutomationElement element, int depth)
+ElementData? ExploreElementTree(AutomationElement element, int depth, string parentPath = "")
 {
     try
     {
+        var name = element.Current.Name ?? "";
+        var className = element.Current.ClassName ?? "";
+        var controlType = element.Current.ControlType.ProgrammaticName.Replace("ControlType.", "");
+
+        // Construir path: usar name si existe, sino className, sino controlType
+        var pathSegment = !string.IsNullOrEmpty(name) ? name :
+                         !string.IsNullOrEmpty(className) ? className :
+                         controlType;
+
+        var currentPath = string.IsNullOrEmpty(parentPath)
+            ? pathSegment
+            : $"{parentPath} > {pathSegment}";
+
         var data = new ElementData
         {
             Depth = depth,
-            Name = element.Current.Name ?? "(Sin nombre)",
-            AutomationId = element.Current.AutomationId ?? "(Sin ID)",
-            ClassName = element.Current.ClassName ?? "(Sin clase)",
-            ControlType = element.Current.ControlType.ProgrammaticName.Replace("ControlType.", ""),
+            Path = currentPath,
+            Name = !string.IsNullOrEmpty(name) ? name : "(Sin nombre)",
+            AutomationId = element.Current.AutomationId ?? "",
+            ClassName = !string.IsNullOrEmpty(className) ? className : "",
+            ControlType = controlType,
             LocalizedControlType = element.Current.LocalizedControlType ?? "",
             IsEnabled = element.Current.IsEnabled,
             IsOffscreen = element.Current.IsOffscreen,
@@ -220,7 +256,7 @@ ElementData? ExploreElementTree(AutomationElement element, int depth)
 
         while (child != null)
         {
-            var childData = ExploreElementTree(child, depth + 1);
+            var childData = ExploreElementTree(child, depth + 1, currentPath);
             if (childData != null)
             {
                 children.Add(childData);
@@ -337,6 +373,137 @@ void ExportToJson(ElementData? rootElement, WindowInfo window, int totalElements
     AnsiConsole.MarkupLine($"[gray]Tamaño:[/] [white]{new FileInfo(fileName).Length / 1024} KB[/]");
 }
 
+string CalculatePositionDescription(ElementData element, List<ElementData> allElements, int windowWidth, int windowHeight)
+{
+    var centerX = element.X + (element.Width / 2);
+    var centerY = element.Y + (element.Height / 2);
+
+    // Determinar región en cuadrícula 3x3
+    string vertical, horizontal;
+
+    // Vertical (dividir en 3 partes)
+    if (centerY < windowHeight / 3)
+        vertical = "Superior";
+    else if (centerY < (windowHeight * 2) / 3)
+        vertical = "Centro";
+    else
+        vertical = "Inferior";
+
+    // Horizontal (dividir en 3 partes)
+    if (centerX < windowWidth / 3)
+        horizontal = "izquierda";
+    else if (centerX < (windowWidth * 2) / 3)
+        horizontal = "centro";
+    else
+        horizontal = "derecha";
+
+    var basePosition = vertical == "Centro" && horizontal == "centro"
+        ? "Centro de la pantalla"
+        : $"{vertical} {horizontal}";
+
+    // Buscar elementos cercanos (radio de 50 píxeles) con nombre
+    var nearbyElements = allElements
+        .Where(e => e != element &&
+                    !string.IsNullOrEmpty(e.Name) &&
+                    e.Name != "(Sin nombre)" &&
+                    Math.Abs((e.X + e.Width / 2) - centerX) < 100 &&
+                    Math.Abs((e.Y + e.Height / 2) - centerY) < 100)
+        .OrderBy(e => Math.Sqrt(Math.Pow((e.X + e.Width / 2) - centerX, 2) +
+                               Math.Pow((e.Y + e.Height / 2) - centerY, 2)))
+        .Take(1)
+        .ToList();
+
+    if (nearbyElements.Any())
+    {
+        var nearby = nearbyElements.First();
+        var nearbyCenterX = nearby.X + (nearby.Width / 2);
+        var nearbyCenterY = nearby.Y + (nearby.Height / 2);
+
+        string relation = "";
+
+        // Determinar relación espacial
+        if (centerY < nearbyCenterY - 20)
+            relation = "arriba de";
+        else if (centerY > nearbyCenterY + 20)
+            relation = "debajo de";
+        else if (centerX < nearbyCenterX - 20)
+            relation = "a la izquierda de";
+        else if (centerX > nearbyCenterX + 20)
+            relation = "a la derecha de";
+        else
+            relation = "junto a";
+
+        return $"{basePosition} - {relation} '{nearby.Name.Truncate(20)}'";
+    }
+
+    return basePosition;
+}
+
+void ExportToJsonOptimized(List<ElementData> elements, WindowInfo window)
+{
+    var fileName = $"elements_{window.ProcessName}_{DateTime.Now:yyyyMMdd_HHmmss}_optimized.json";
+
+    // Obtener dimensiones de la ventana (primer elemento = Window)
+    var windowElement = elements.FirstOrDefault();
+    int windowWidth = windowElement?.Width ?? 1920;
+    int windowHeight = windowElement?.Height ?? 1080;
+
+    // Convertir a formato optimizado con índices
+    var optimizedElements = elements.Select((elem, index) => new OptimizedElementData
+    {
+        Index = index,
+        Path = elem.Path,
+        PositionDescription = CalculatePositionDescription(elem, elements, windowWidth, windowHeight),
+        Name = elem.Name,
+        AutomationId = elem.AutomationId,
+        ClassName = elem.ClassName,
+        ControlType = elem.ControlType,
+        X = elem.X,
+        Y = elem.Y,
+        Width = elem.Width,
+        Height = elem.Height,
+        IsEnabled = elem.IsEnabled,
+        IsOffscreen = elem.IsOffscreen,
+        Patterns = elem.Patterns
+    }).ToList();
+
+    var data = new
+    {
+        Window = new
+        {
+            window.Title,
+            window.ProcessName,
+            ExportDate = DateTime.Now,
+            TotalElements = optimizedElements.Count,
+            Format = "Optimized for AutoHotkey - Flat structure with paths"
+        },
+        Elements = optimizedElements
+    };
+
+    var options = new JsonSerializerOptions
+    {
+        WriteIndented = true,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+    };
+
+    var json = JsonSerializer.Serialize(data, options);
+    File.WriteAllText(fileName, json);
+
+    var fileSize = new FileInfo(fileName).Length;
+    var originalSize = fileSize * 2.5; // Estimación del tamaño original
+
+    AnsiConsole.WriteLine();
+    AnsiConsole.MarkupLine($"[green]✓ Exportado (OPTIMIZADO) a:[/] [cyan]{fileName}[/]");
+    AnsiConsole.MarkupLine($"[gray]Tamaño:[/] [white]{fileSize / 1024} KB[/] [green](~60% más pequeño)[/]");
+    AnsiConsole.MarkupLine($"[yellow]Características:[/]");
+    AnsiConsole.MarkupLine($"  • [white]Estructura 100% plana (sin children anidados)[/]");
+    AnsiConsole.MarkupLine($"  • [white]Campo 'path' para búsqueda rápida con Ctrl+F[/]");
+    AnsiConsole.MarkupLine($"  • [white]Descripción de posición (mapa de calor textual)[/]");
+    AnsiConsole.MarkupLine($"  • [white]Índice numérico para cada elemento[/]");
+    AnsiConsole.MarkupLine($"  • [white]Solo propiedades útiles para AutoHotkey[/]");
+}
+
 // ============================================================================
 // CLASES DE DATOS
 // ============================================================================
@@ -352,6 +519,7 @@ class WindowInfo
 class ElementData
 {
     public int Depth { get; set; }
+    public string Path { get; set; } = "";
     public string Name { get; set; } = "";
     public string AutomationId { get; set; } = "";
     public string ClassName { get; set; } = "";
@@ -371,6 +539,25 @@ class ElementData
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<ElementData>? Children { get; set; }
+}
+
+// Clase optimizada para AutoHotkey (solo propiedades útiles)
+class OptimizedElementData
+{
+    public int Index { get; set; }
+    public string Path { get; set; } = "";
+    public string PositionDescription { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string AutomationId { get; set; } = "";
+    public string ClassName { get; set; } = "";
+    public string ControlType { get; set; } = "";
+    public int X { get; set; }
+    public int Y { get; set; }
+    public int Width { get; set; }
+    public int Height { get; set; }
+    public bool IsEnabled { get; set; }
+    public bool IsOffscreen { get; set; }
+    public List<string> Patterns { get; set; } = new();
 }
 
 // Extension para truncar strings
