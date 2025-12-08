@@ -67,7 +67,7 @@ try
     var selectedWindow = windows[selection - 1];
 
     AnsiConsole.WriteLine();
-    AnsiConsole.MarkupLine($"[green]✓[/] Ventana seleccionada: [cyan]{selectedWindow.Title}[/]");
+    AnsiConsole.MarkupLine($"[green]✓[/] Ventana seleccionada: [cyan]{selectedWindow.Title.EscapeMarkup()}[/]");
     AnsiConsole.WriteLine();
 
     // Paso 3: Explorar todos los elementos
@@ -130,13 +130,13 @@ try
         switch (exportChoice)
         {
             case "Optimizado (Recomendado para AutoHotkey)":
-                ExportToJsonOptimized(elements, selectedWindow);
+                ExportToJsonOptimized(rootElement, elements, selectedWindow);
                 break;
             case "Completo (Estructura jerárquica original)":
                 ExportToJson(rootElement, selectedWindow, elements.Count);
                 break;
             case "Ambos formatos":
-                ExportToJsonOptimized(elements, selectedWindow);
+                ExportToJsonOptimized(rootElement, elements, selectedWindow);
                 ExportToJson(rootElement, selectedWindow, elements.Count);
                 break;
         }
@@ -200,6 +200,29 @@ List<WindowInfo> GetAllWindows()
     return windows.OrderBy(w => w.ProcessName).ToList();
 }
 
+string CleanClassName(string className)
+{
+    if (string.IsNullOrEmpty(className))
+        return "";
+
+    // Detectar si es una clase CSS (contiene espacios, saltos de línea, o palabras típicas de CSS)
+    var cssKeywords = new[] { "px-", "py-", "bg-", "text-", "hover:", "rounded", "flex", "grid", "transition" };
+    var isCssClass = className.Contains('\n') || 
+                     className.Contains("  ") || 
+                     cssKeywords.Any(keyword => className.Contains(keyword));
+
+    if (isCssClass)
+    {
+        // Es una clase CSS, extraer solo el primer token o reducir significativamente
+        var firstLine = className.Split('\n')[0].Trim();
+        var firstToken = firstLine.Split(' ')[0].Trim();
+        return string.IsNullOrEmpty(firstToken) ? "[CSS]" : $"[CSS:{firstToken.Truncate(20)}]";
+    }
+
+    // No es CSS, retornar como está
+    return className;
+}
+
 ElementData? ExploreElementTree(AutomationElement element, int depth, string parentPath = "")
 {
     try
@@ -208,9 +231,12 @@ ElementData? ExploreElementTree(AutomationElement element, int depth, string par
         var className = element.Current.ClassName ?? "";
         var controlType = element.Current.ControlType.ProgrammaticName.Replace("ControlType.", "");
 
-        // Construir path: usar name si existe, sino className, sino controlType
-        var pathSegment = !string.IsNullOrEmpty(name) ? name :
-                         !string.IsNullOrEmpty(className) ? className :
+        // Limpiar className si contiene clases CSS (Tauri/Electron apps)
+        var cleanClassName = CleanClassName(className);
+
+        // Construir path: usar name si existe, sino className limpia, sino controlType
+        var pathSegment = !string.IsNullOrEmpty(name) ? name.Truncate(50) :
+                         !string.IsNullOrEmpty(cleanClassName) ? cleanClassName.Truncate(30) :
                          controlType;
 
         var currentPath = string.IsNullOrEmpty(parentPath)
@@ -223,7 +249,7 @@ ElementData? ExploreElementTree(AutomationElement element, int depth, string par
             Path = currentPath,
             Name = !string.IsNullOrEmpty(name) ? name : "(Sin nombre)",
             AutomationId = element.Current.AutomationId ?? "",
-            ClassName = !string.IsNullOrEmpty(className) ? className : "",
+            ClassName = !string.IsNullOrEmpty(cleanClassName) ? cleanClassName : "",
             ControlType = controlType,
             LocalizedControlType = element.Current.LocalizedControlType ?? "",
             IsEnabled = element.Current.IsEnabled,
@@ -294,6 +320,26 @@ void FlattenTree(ElementData? node, List<ElementData> flatList)
         foreach (var child in node.Children)
         {
             FlattenTree(child, flatList);
+        }
+    }
+}
+
+void FlattenTreeWithParents(ElementData? node, List<(ElementData element, int? parentIndex)> flatList, int? parentIndex = null)
+{
+    if (node == null) return;
+
+    // Índice del nodo actual
+    int currentIndex = flatList.Count;
+
+    // Agregar el nodo actual con su índice de padre
+    flatList.Add((node, parentIndex));
+
+    // Procesar hijos recursivamente, pasando el índice actual como padre
+    if (node.Children != null)
+    {
+        foreach (var child in node.Children)
+        {
+            FlattenTreeWithParents(child, flatList, currentIndex);
         }
     }
 }
@@ -375,6 +421,16 @@ void ExportToJson(ElementData? rootElement, WindowInfo window, int totalElements
 
 string CalculatePositionDescription(ElementData element, List<ElementData> allElements, int windowWidth, int windowHeight)
 {
+    // Detectar elementos inválidos (fuera de pantalla, dimensiones 0, coordenadas imposibles)
+    if (element.IsOffscreen || 
+        (element.Width == 0 && element.Height == 0) ||
+        (element.X == 0 && element.Y == 0 && element.Width == 0) ||
+        element.X < -1000 || element.Y < -1000 ||
+        element.X > 10000 || element.Y > 10000)
+    {
+        return "Fuera de pantalla o elemento oculto";
+    }
+
     var centerX = element.X + (element.Width / 2);
     var centerY = element.Y + (element.Height / 2);
 
@@ -401,11 +457,13 @@ string CalculatePositionDescription(ElementData element, List<ElementData> allEl
         ? "Centro de la pantalla"
         : $"{vertical} {horizontal}";
 
-    // Buscar elementos cercanos (radio de 50 píxeles) con nombre
+    // Buscar elementos cercanos (radio de 100 píxeles) con nombre válido
     var nearbyElements = allElements
         .Where(e => e != element &&
                     !string.IsNullOrEmpty(e.Name) &&
                     e.Name != "(Sin nombre)" &&
+                    !e.IsOffscreen &&
+                    e.Width > 0 && e.Height > 0 &&
                     Math.Abs((e.X + e.Width / 2) - centerX) < 100 &&
                     Math.Abs((e.Y + e.Height / 2) - centerY) < 100)
         .OrderBy(e => Math.Sqrt(Math.Pow((e.X + e.Width / 2) - centerX, 2) +
@@ -439,7 +497,7 @@ string CalculatePositionDescription(ElementData element, List<ElementData> allEl
     return basePosition;
 }
 
-void ExportToJsonOptimized(List<ElementData> elements, WindowInfo window)
+void ExportToJsonOptimized(ElementData? rootElement, List<ElementData> elements, WindowInfo window)
 {
     var fileName = $"elements_{window.ProcessName}_{DateTime.Now:yyyyMMdd_HHmmss}_optimized.json";
 
@@ -448,24 +506,59 @@ void ExportToJsonOptimized(List<ElementData> elements, WindowInfo window)
     int windowWidth = windowElement?.Width ?? 1920;
     int windowHeight = windowElement?.Height ?? 1080;
 
-    // Convertir a formato optimizado con índices
-    var optimizedElements = elements.Select((elem, index) => new OptimizedElementData
+    // Aplanar árbol con información de padres
+    var elementsWithParents = new List<(ElementData element, int? parentIndex)>();
+    FlattenTreeWithParents(rootElement, elementsWithParents, null);
+
+    // Crear mapeo de índice original a índice filtrado
+    var originalToFilteredIndex = new Dictionary<int, int>();
+    var filteredList = new List<(ElementData element, int? parentIndex, int originalIndex)>();
+
+    for (int i = 0; i < elementsWithParents.Count; i++)
     {
-        Index = index,
-        Path = elem.Path,
-        PositionDescription = CalculatePositionDescription(elem, elements, windowWidth, windowHeight),
-        Name = elem.Name,
-        AutomationId = elem.AutomationId,
-        ClassName = elem.ClassName,
-        ControlType = elem.ControlType,
-        X = elem.X,
-        Y = elem.Y,
-        Width = elem.Width,
-        Height = elem.Height,
-        IsEnabled = elem.IsEnabled,
-        IsOffscreen = elem.IsOffscreen,
-        Patterns = elem.Patterns
-    }).ToList();
+        var (elem, parentIdx) = elementsWithParents[i];
+
+        // Filtrar: SOLO incluir los que tienen nombre válido
+        if (!string.IsNullOrEmpty(elem.Name) && elem.Name != "(Sin nombre)")
+        {
+            int newIndex = filteredList.Count;
+            originalToFilteredIndex[i] = newIndex;
+            filteredList.Add((elem, parentIdx, i));
+        }
+    }
+
+    // Crear diccionario de elementos optimizados con índices como claves
+    var optimizedElements = new Dictionary<string, OptimizedElementData>();
+
+    for (int i = 0; i < filteredList.Count; i++)
+    {
+        var (elem, originalParentIdx, originalIdx) = filteredList[i];
+
+        // Calcular el índice del padre en la lista filtrada
+        int? fatherIndex = null;
+        if (originalParentIdx.HasValue && originalToFilteredIndex.ContainsKey(originalParentIdx.Value))
+        {
+            fatherIndex = originalToFilteredIndex[originalParentIdx.Value];
+        }
+
+        optimizedElements[i.ToString()] = new OptimizedElementData
+        {
+            Father = fatherIndex,
+            Path = elem.Path,
+            PositionDescription = CalculatePositionDescription(elem, elements, windowWidth, windowHeight),
+            Name = elem.Name,
+            AutomationId = string.IsNullOrEmpty(elem.AutomationId) ? null : elem.AutomationId,
+            ClassName = string.IsNullOrEmpty(elem.ClassName) ? null : elem.ClassName,
+            ControlType = elem.ControlType,
+            X = elem.X,
+            Y = elem.Y,
+            Width = elem.Width,
+            Height = elem.Height,
+            IsEnabled = elem.IsEnabled,
+            IsOffscreen = elem.IsOffscreen,
+            Patterns = elem.Patterns
+        };
+    }
 
     var data = new
     {
@@ -475,7 +568,7 @@ void ExportToJsonOptimized(List<ElementData> elements, WindowInfo window)
             window.ProcessName,
             ExportDate = DateTime.Now,
             TotalElements = optimizedElements.Count,
-            Format = "Optimized for AutoHotkey - Flat structure with paths"
+            Format = "Optimized for AutoHotkey - Dictionary with numeric keys and father references"
         },
         Elements = optimizedElements
     };
@@ -491,17 +584,21 @@ void ExportToJsonOptimized(List<ElementData> elements, WindowInfo window)
     File.WriteAllText(fileName, json);
 
     var fileSize = new FileInfo(fileName).Length;
-    var originalSize = fileSize * 2.5; // Estimación del tamaño original
+    var totalOriginal = elementsWithParents.Count;
+    var totalFiltered = optimizedElements.Count;
+    var elementsRemoved = totalOriginal - totalFiltered;
 
     AnsiConsole.WriteLine();
     AnsiConsole.MarkupLine($"[green]✓ Exportado (OPTIMIZADO) a:[/] [cyan]{fileName}[/]");
-    AnsiConsole.MarkupLine($"[gray]Tamaño:[/] [white]{fileSize / 1024} KB[/] [green](~60% más pequeño)[/]");
+    AnsiConsole.MarkupLine($"[gray]Elementos exportados:[/] [white]{totalFiltered}[/] de [gray]{totalOriginal}[/] [yellow]({elementsRemoved} sin nombre eliminados)[/]");
+    AnsiConsole.MarkupLine($"[gray]Tamaño:[/] [white]{fileSize / 1024} KB[/]");
     AnsiConsole.MarkupLine($"[yellow]Características:[/]");
+    AnsiConsole.MarkupLine($"  • [white]Solo elementos CON nombre (sin elementos basura)[/]");
     AnsiConsole.MarkupLine($"  • [white]Estructura 100% plana (sin children anidados)[/]");
     AnsiConsole.MarkupLine($"  • [white]Campo 'path' para búsqueda rápida con Ctrl+F[/]");
     AnsiConsole.MarkupLine($"  • [white]Descripción de posición (mapa de calor textual)[/]");
+    AnsiConsole.MarkupLine($"  • [white]Campos vacíos omitidos automáticamente[/]");
     AnsiConsole.MarkupLine($"  • [white]Índice numérico para cada elemento[/]");
-    AnsiConsole.MarkupLine($"  • [white]Solo propiedades útiles para AutoHotkey[/]");
 }
 
 // ============================================================================
@@ -544,12 +641,21 @@ class ElementData
 // Clase optimizada para AutoHotkey (solo propiedades útiles)
 class OptimizedElementData
 {
-    public int Index { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? Father { get; set; }
+
     public string Path { get; set; } = "";
     public string PositionDescription { get; set; } = "";
-    public string Name { get; set; } = "";
-    public string AutomationId { get; set; } = "";
-    public string ClassName { get; set; } = "";
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Name { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AutomationId { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ClassName { get; set; }
+
     public string ControlType { get; set; } = "";
     public int X { get; set; }
     public int Y { get; set; }
